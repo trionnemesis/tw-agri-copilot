@@ -66,6 +66,38 @@ async function expectSelectedCounty(page, slug, displayName) {
   await expect(page.locator('[data-county-live]')).toContainText(`已選取${displayName}`);
 }
 
+async function taipeiSeasonData(request) {
+  const response = await request.get('/data/season-map/current.json');
+  expect(response.ok()).toBe(true);
+  const { counties } = await response.json();
+  const taipei = counties.find(({ slug }) => slug === 'taipei-city');
+  expect(taipei).toBeDefined();
+  return taipei;
+}
+
+async function expectCountyProduce(section, county) {
+  const produce = section.getByRole('region', { name: '本月當地盛產', exact: true });
+  const cards = produce.locator('.season-map-produce-card');
+  const empty = produce.locator('[data-produce-empty]');
+  const expected = county.local_seasonal_produce.map(({ category, display_name }) =>
+    [category, display_name],
+  );
+
+  await expect(cards).toHaveCount(expected.length);
+  if (expected.length === 0) {
+    await expect(empty).toBeVisible();
+    await expect(empty).toHaveText(`農糧署本月產期資料未列出${county.display_name}的水果／蔬菜。`);
+    return;
+  }
+
+  await expect(empty).toHaveCount(0);
+  await expect(cards.filter({ visible: true })).toHaveCount(expected.length);
+  const actual = await cards.evaluateAll((elements) => elements.map((card) =>
+    [card.dataset.category, card.querySelector('h4')?.textContent.trim()],
+  ));
+  expect(actual.sort()).toEqual(expected.sort());
+}
+
 test('renders the exact 22-county map and hydrates safe URL state', async ({ page }) => {
   const browserErrors = collectBrowserErrors(page);
 
@@ -197,27 +229,26 @@ test('history back and forward restore complete county state', async ({ page }) 
   expect(browserErrors).toEqual([]);
 });
 
-test('Taipei keeps official markets separate from the official produce empty state', async ({ page }) => {
+test('Taipei keeps official markets separate from the published local produce', async ({ page, request }) => {
   const browserErrors = collectBrowserErrors(page);
+  const county = await taipeiSeasonData(request);
   await page.goto('/season/map.html?county=taipei-city');
   const taipei = page.locator('[data-county-section="taipei-city"]');
+  const markets = taipei.getByRole('region', { name: '官方果菜批發市場', exact: true });
 
-  await expect(taipei.locator('.official-market-card')).toHaveCount(2);
-  await expect(taipei).toContainText('市場代號 104');
-  await expect(taipei).toContainText('臺北二');
-  await expect(taipei).toContainText('第二果菜批發市場');
-  await expect(taipei).toContainText('市場代號 109');
-  await expect(taipei).toContainText('臺北一');
-  await expect(taipei).toContainText('第一果菜批發市場');
-  await expect(taipei.locator('[data-produce-empty]')).toHaveText(
-    '農糧署本月產期資料未列出臺北市的水果／蔬菜。',
-  );
-  await expect(taipei.locator('.season-map-produce-card')).toHaveCount(0);
+  await expect(markets.locator('.official-market-card')).toHaveCount(2);
+  await expect(markets).toContainText('市場代號 104');
+  await expect(markets).toContainText('臺北二');
+  await expect(markets).toContainText('第二果菜批發市場');
+  await expect(markets).toContainText('市場代號 109');
+  await expect(markets).toContainText('臺北一');
+  await expect(markets).toContainText('第一果菜批發市場');
+  await expect(taipei.locator('.season-map-produce-card')).toHaveCount(county.local_seasonal_produce.length);
+  await expectCountyProduce(taipei, county);
   await expect(taipei.locator('.semantic-warning')).toHaveText(
     '「產地產期」與「批發市場成交」是不同資料語意。市場位於該縣市，不代表成交品項產自該縣市。',
   );
-  // The no-official-season-registry unknown line comes after the empty state, not instead of
-  // it: it is the matrix cell value for livestock/aquaculture in every county, Taipei included.
+  // Livestock and aquaculture have the same unknown status in both produce states.
   await expect(taipei.locator('[data-season-semantics-unknown]')).toHaveText(
     '畜產、養殖水產：無官方產地產期登錄，本站不判定當季或非當季（unknown）。',
   );
@@ -263,7 +294,8 @@ test('the interactive map loads only checked-in local resources', async ({ page 
   expect(browserErrors).toEqual([]);
 });
 
-test('all county details and map anchors remain readable without JavaScript', async ({ browser }, testInfo) => {
+test('all county details and map anchors remain readable without JavaScript', async ({ browser, request }, testInfo) => {
+  const county = await taipeiSeasonData(request);
   const projectUse = testInfo.project.use;
   const contextOptions = { javaScriptEnabled: false };
   for (const key of [
@@ -311,8 +343,9 @@ test('all county details and map anchors remain readable without JavaScript', as
       'data-county-section',
       'hualien-county',
     );
-    await expect(page.locator('[data-county-section="taipei-city"] .official-market-card')).toHaveCount(2);
-    await expect(page.locator('[data-county-section="taipei-city"] [data-produce-empty]')).toBeVisible();
+    const taipei = page.locator('[data-county-section="taipei-city"]');
+    await expect(taipei.locator('.official-market-card')).toHaveCount(2);
+    await expectCountyProduce(taipei, county);
     await expect(page.locator('[data-season-semantics-notice]')).toBeVisible();
     await expect(page.locator('[data-county-section="taipei-city"] [data-season-semantics-unknown]')).toBeVisible();
     expect(await page.locator('[data-season-semantics-unknown]').count()).toBe(22);
